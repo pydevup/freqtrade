@@ -16,7 +16,9 @@ from freqtrade.candle_columns import (
     get_candle_dtypes,
 )
 from freqtrade.constants import Config
+from freqtrade.data.candle_calendar import CandleCalendar
 from freqtrade.enums import CandleType, TradingMode
+from freqtrade.exceptions import OperationalException
 
 
 logger = logging.getLogger(__name__)
@@ -93,6 +95,7 @@ def clean_ohlcv_dataframe(
     fill_missing: bool,
     drop_incomplete: bool,
     candle_type: CandleType = CandleType.SPOT,
+    candle_calendar: CandleCalendar | None = None,
 ) -> DataFrame:
     """
     Cleanse an OHLCV dataframe by
@@ -106,6 +109,7 @@ def clean_ohlcv_dataframe(
     :param fill_missing: fill up missing candles with 0 candles
                          (see ohlcv_fill_up_missing_data for details)
     :param drop_incomplete: Drop the last candle of the dataframe, assuming it's incomplete
+    :param candle_calendar: Opening-time calendar for native gap filling.
     :param candle_type: Candle type to use (spot, futures, funding_rate, ...)
     :return: DataFrame
     """
@@ -119,7 +123,9 @@ def clean_ohlcv_dataframe(
         logger.debug("Dropping last candle")
 
     if fill_missing:
-        dataframe = ohlcv_fill_up_missing_data(dataframe, timeframe, pair, candle_type=candle_type)
+        dataframe = ohlcv_fill_up_missing_data(
+            dataframe, timeframe, pair, candle_type=candle_type, candle_calendar=candle_calendar
+        )
     # The aggregation above drops any column that isn't aggregated - so aliases have to be
     # (re-)added afterwards.
     return add_candle_aliases(dataframe, candle_type)
@@ -130,6 +136,7 @@ def ohlcv_fill_up_missing_data(
     timeframe: str,
     pair: str,
     candle_type: CandleType = CandleType.SPOT,
+    candle_calendar: CandleCalendar | None = None,
 ) -> DataFrame:
     """
     Fills up missing data with 0 volume rows,
@@ -146,8 +153,20 @@ def ohlcv_fill_up_missing_data(
 
     ohlcv_dict = {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}
     resample_interval = timeframe_to_resample_freq(timeframe)
-    # Resample to create "NAN" values
-    df = dataframe.resample(resample_interval, on="date").agg(ohlcv_dict)
+    if candle_calendar is not None:
+        if dataframe.empty:
+            return dataframe
+        observed = pd.DatetimeIndex(dataframe["date"])
+        expected = candle_calendar.opens(observed.min(), observed.max()).as_unit(observed.unit)
+        if not observed.isin(expected).all():
+            raise OperationalException(
+                f"{pair}, {timeframe}: candle timestamps do not match the "
+                f"{candle_calendar.exchange} calendar. Verify the source timestamps."
+            )
+        df = dataframe.set_index("date").reindex(expected.rename("date"))
+        df.loc[~df.index.isin(observed), "volume"] = 0.0
+    else:
+        df = dataframe.resample(resample_interval, on="date").agg(ohlcv_dict)
 
     # Forwardfill close for missing columns
     df["close"] = df["close"].ffill()

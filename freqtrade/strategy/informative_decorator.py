@@ -215,7 +215,10 @@ def _get_populated_informative_dataframe(
         if cached is not None and cached.fingerprint == fingerprint:
             return cached.prepared.dataframe
 
+    calendar = dataframe.attrs.get("candle_calendar")
     dataframe = populate_indicators_fn(strategy, dataframe, metadata)
+    if calendar is not None:
+        dataframe.attrs["candle_calendar"] = calendar
     if _INFORMATIVE_DATE_MERGE in dataframe.columns:
         _raise_reserved_column_name()
     if cache is None:

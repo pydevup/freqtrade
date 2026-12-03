@@ -20,6 +20,7 @@ from freqtrade.candle_columns import (
 )
 from freqtrade.configuration import TimeRange
 from freqtrade.constants import DEFAULT_TRADES_COLUMNS, ListPairsWithTimeframes
+from freqtrade.data.candle_calendar import CandleCalendar
 from freqtrade.data.converter import (
     add_candle_aliases,
     clean_ohlcv_dataframe,
@@ -412,6 +413,7 @@ class IDataHandler(ABC):
         drop_incomplete: bool = False,
         startup_candles: int = 0,
         warn_no_data: bool = True,
+        candle_calendar: CandleCalendar | None = None,
     ) -> DataFrame:
         """
         Load cached candle (OHLCV) data for the given pair.
@@ -422,6 +424,7 @@ class IDataHandler(ABC):
         :param fill_missing: Fill missing values with "No action"-candles
         :param drop_incomplete: Drop last candle assuming it may be incomplete.
         :param startup_candles: Additional candles to load at the start of the period
+        :param candle_calendar: Opening-time calendar for native gap filling.
         :param warn_no_data: Log a warning message when no data is found
         :param candle_type: Candle type to use (spot, futures, funding_rate, ...)
         :return: DataFrame with ohlcv data, or empty DataFrame
@@ -429,7 +432,15 @@ class IDataHandler(ABC):
         # Fix startup period
         timerange_startup = timerange.copy() if timerange else None
         if startup_candles > 0 and timerange_startup:
-            timerange_startup.subtract_start(timeframe_to_seconds(timeframe) * startup_candles)
+            if candle_calendar is not None and timerange_startup.startts:
+                start = timerange_startup.startdt
+                open_date = candle_calendar.shift(start)
+                steps = startup_candles - (open_date < start)
+                timerange_startup.startts = int(
+                    candle_calendar.shift(open_date, -steps).timestamp()
+                )
+            else:
+                timerange_startup.subtract_start(timeframe_to_seconds(timeframe) * startup_candles)
 
         pairdf = self._ohlcv_load(
             pair, timeframe, timerange=timerange_startup, candle_type=candle_type
@@ -459,7 +470,10 @@ class IDataHandler(ABC):
                 fill_missing=fill_missing,
                 drop_incomplete=(drop_incomplete and enddate == pairdf.iloc[-1]["date"]),
                 candle_type=candle_type,
+                candle_calendar=candle_calendar,
             )
+            if candle_calendar is not None:
+                pairdf.attrs["candle_calendar"] = candle_calendar
             self._check_empty_df(pairdf, pair, timeframe, candle_type, warn_no_data)
             return pairdf
 

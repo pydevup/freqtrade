@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from freqtrade.data.candle_calendar import get_candle_calendar
 from freqtrade.exchange import timeframe_to_minutes
 
 
@@ -35,7 +36,19 @@ def _prepare_informative_pair(
         # Subtract "small" timeframe so merging is not delayed by 1 small candle
         # Detailed explanation in https://github.com/freqtrade/freqtrade/issues/4073
         if not informative.empty:
-            if timeframe_inf == "1M":
+            calendar = informative.attrs.get("candle_calendar")
+            if calendar is not None:
+                # A base row is evaluated at its close. The instant before the informative
+                # close identifies the first base row allowed to see the informative data.
+                close_dates = informative[date_column].map(lambda date: calendar.shift(date, 1))
+                before_close = close_dates - pd.Timedelta(nanoseconds=1)
+                base_calendar = get_candle_calendar(calendar.exchange, timeframe)
+                informative[date_merge_column] = (
+                    before_close.map(base_calendar.shift)
+                    if base_calendar is not None
+                    else before_close.dt.floor(f"{minutes}min")
+                )
+            elif timeframe_inf == "1M":
                 informative[date_merge_column] = (
                     informative[date_column] + pd.offsets.MonthBegin(1)
                 ) - pd.to_timedelta(minutes, "m")

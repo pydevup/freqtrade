@@ -167,6 +167,16 @@ Each side of the timerange is parsed on its own, and can use any of the followin
 Formats can be mixed within one timerange - `--timerange=20260131-20260301T1200` is valid.
 Leaving one side empty (`20260131-` or `-20260301`) leaves that end of the range unbounded.
 
+### Exchange candle calendars
+
+Historical Nobitex Spot backtests use the exchange's opening times for its hourly and daily intervals.
+The saved timestamps stay in UTC. Missing candles are filled only at openings on the exchange's
+calendar, including historical Tehran clock changes.
+
+Use original exchange timestamps in the historical files. If a file was previously resampled
+onto UTC boundaries, replace it with a fresh download. When using a detail timeframe, select
+one that divides the strategy timeframe on the exchange's calendar.
+
 ## Understand the backtesting result
 
 The most important in the backtesting is to understand the result.

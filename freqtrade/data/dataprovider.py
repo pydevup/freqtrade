@@ -19,6 +19,7 @@ from freqtrade.constants import (
     ListPairsWithTimeframes,
     PairWithTimeframe,
 )
+from freqtrade.data.candle_calendar import get_candle_calendar
 from freqtrade.data.history import get_datahandler, load_pair_history
 from freqtrade.enums import CandleType, RPCMessageType, RunMode, TradingMode
 from freqtrade.exceptions import ExchangeError, OperationalException
@@ -317,8 +318,11 @@ class DataProvider:
             )
 
             startup_candles = self.get_required_startup(str(timeframe))
-            tf_seconds = timeframe_to_seconds(str(timeframe))
-            timerange.subtract_start(tf_seconds * startup_candles)
+            exchange_name = self._config.get("exchange", {}).get("name")
+            calendar = get_candle_calendar(exchange_name, timeframe, _candle_type)
+            if calendar is None:
+                tf_seconds = timeframe_to_seconds(str(timeframe))
+                timerange.subtract_start(tf_seconds * startup_candles)
 
             logger.info(
                 f"Loading data for {pair} {timeframe} "
@@ -332,6 +336,8 @@ class DataProvider:
                 timerange=timerange,
                 data_format=self._config["dataformat_ohlcv"],
                 candle_type=_candle_type,
+                exchange_name=exchange_name,
+                startup_candles=startup_candles if calendar is not None else 0,
             )
         return self.__cached_pairs_backtesting[saved_pair].copy()
 
@@ -393,7 +399,12 @@ class DataProvider:
             # Cut date to timeframe-specific date.
             # This is necessary to prevent lookahead bias in callbacks through informative pairs.
             if self.__slice_date:
-                cutoff_date = timeframe_to_prev_date(timeframe, self.__slice_date)
+                calendar = data.attrs.get("candle_calendar")
+                cutoff_date = (
+                    calendar.shift(self.__slice_date)
+                    if calendar is not None
+                    else timeframe_to_prev_date(timeframe, self.__slice_date)
+                )
                 data = data.loc[data["date"] < cutoff_date]
         if len(data) == 0:
             logger.warning(f"No data found for ({pair}, {timeframe}, {candle_type}).")

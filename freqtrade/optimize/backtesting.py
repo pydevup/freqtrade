@@ -25,6 +25,7 @@ from freqtrade.data.btanalysis import (
     get_tick_size_over_time,
     trade_list_to_dataframe,
 )
+from freqtrade.data.candle_calendar import get_candle_calendar
 from freqtrade.data.converter import trim_dataframe, trim_dataframes
 from freqtrade.data.dataprovider import DataProvider
 from freqtrade.data.metrics import combined_dataframes_with_rel_mean
@@ -198,6 +199,11 @@ class Backtesting:
         self.timeframe_secs = timeframe_to_seconds(self.timeframe)
         self.timeframe_min = self.timeframe_secs // 60
         self.timeframe_td = timedelta(seconds=self.timeframe_secs)
+        self.candle_calendar = get_candle_calendar(
+            self.config["exchange"]["name"],
+            self.timeframe,
+            self.config.get("candle_type_def", CandleType.SPOT),
+        )
         self._is_backtest_runmode = self.dataprovider.runmode == RunMode.BACKTEST
         self.disable_database_use()
         self.init_backtest_detail()
@@ -288,12 +294,21 @@ class Backtesting:
     def init_backtest_detail(self) -> None:
         # Load detail timeframe if specified
         self.timeframe_detail = str(self.config.get("timeframe_detail", ""))
+        self.detail_calendar = get_candle_calendar(
+            self.config["exchange"]["name"],
+            self.timeframe_detail,
+            self.config.get("candle_type_def", CandleType.SPOT),
+        )
         if self.timeframe_detail:
             timeframe_detail_secs = timeframe_to_seconds(self.timeframe_detail)
             self.timeframe_detail_td = timedelta(seconds=timeframe_detail_secs)
             if self.timeframe_secs <= timeframe_detail_secs:
                 raise OperationalException(
                     "Detail timeframe must be smaller than strategy timeframe."
+                )
+            if self.candle_calendar is not None and self.timeframe_secs % timeframe_detail_secs:
+                raise OperationalException(
+                    "Detail timeframe must divide the strategy timeframe on its candle calendar."
                 )
 
         else:
@@ -370,6 +385,7 @@ class Backtesting:
             fail_without_data=True,
             data_format=self.config["dataformat_ohlcv"],
             candle_type=self.config.get("candle_type_def", CandleType.SPOT),
+            exchange_name=self.config["exchange"]["name"],
         )
 
         min_date, max_date = history.get_timerange(data)
@@ -381,9 +397,17 @@ class Backtesting:
         )
 
         # Adjust startts forward if not enough data is available
-        self.timerange.adjust_start_if_necessary(
-            timeframe_to_seconds(self.timeframe), self.required_startup, min_date
-        )
+        if self.candle_calendar is None:
+            self.timerange.adjust_start_if_necessary(
+                self.timeframe_secs, self.required_startup, min_date
+            )
+        elif not self.timerange.starttype or (
+            self.required_startup and min_date.timestamp() >= self.timerange.startts
+        ):
+            self.timerange.startts = int(
+                self.candle_calendar.shift(min_date, self.required_startup).timestamp()
+            )
+            self.timerange.starttype = "date"
 
         self._increment_progress()
         self._load_bt_data_detail()
@@ -410,6 +434,7 @@ class Backtesting:
                 fail_without_data=True,
                 data_format=self.config["dataformat_ohlcv"],
                 candle_type=self.config.get("candle_type_def", CandleType.SPOT),
+                exchange_name=self.config["exchange"]["name"],
             )
         else:
             self.detail_data = {}
@@ -1587,7 +1612,7 @@ class Backtesting:
         Spread into detail data
         """
         current_detail_time: datetime = row[DATE_IDX]
-        exit_candle_end = current_detail_time + self.timeframe_td
+        exit_candle_end = self._next_candle_open(current_detail_time)
         detail_data = self.detail_data[pair]
         dates = detail_data["date"]
         # "date" is sorted ascending, so the window
@@ -1609,7 +1634,15 @@ class Backtesting:
         # Column sequence per row must correspond to HEADERS
         return [candle + signals for candle in detail_rows]
 
+    def _next_candle_open(self, date: datetime) -> datetime:
+        if self.candle_calendar is not None:
+            return self.candle_calendar.shift(date, 1)
+        return date + self.timeframe_td
+
     def _time_generator(self, start_date: datetime, end_date: datetime):
+        if self.candle_calendar is not None:
+            yield from self.candle_calendar.opens(self._next_candle_open(start_date), end_date)
+            return
         current_time = start_date + self.timeframe_td
         while current_time <= end_date:
             yield current_time
@@ -1624,16 +1657,23 @@ class Backtesting:
             yield start_date, True, False, 0
             return
 
+        if self.candle_calendar is not None and self.detail_calendar is not None:
+            dates = self.detail_calendar.opens(start_date, end_date)
+            for i, current_time in enumerate(dates[dates < end_date]):
+                yield current_time, i == 0, True, i
+            return
         current_time = start_date
         i = 0
-        while current_time <= end_date:
+        while current_time < end_date or (
+            self.candle_calendar is None and current_time == end_date
+        ):
             yield current_time, i == 0, True, i
             i += 1
             current_time += self.timeframe_detail_td
 
     def _time_pair_generator_det(self, current_time: datetime, pairs: list[str]):
         for current_time_det, is_first, has_detail, idx in self._time_generator_det(
-            current_time, current_time + self.timeframe_td
+            current_time, self._next_candle_open(current_time)
         ):
             # Pairs that have open trades should be processed first
             new_pairlist = list(dict.fromkeys([t.pair for t in LocalTrade.bt_trades_open] + pairs))
@@ -1652,7 +1692,6 @@ class Backtesting:
         :returns: generator of (current_time, pair, row, is_last_row, trade_dir)
             where is_last_row is a boolean indicating if this is the data end date.
         """
-        current_time = start_date + self.timeframe_td
         self._set_progress_step(
             BacktestState.BACKTEST, int((end_date - start_date) / self.timeframe_td)
         )
@@ -1676,6 +1715,12 @@ class Backtesting:
             pair_detail_cache: dict[str, list[tuple]] = {}
             pair_tradedir_cache: dict[str, LongShort | None] = {}
             pairs_with_open_trades = [t.pair for t in LocalTrade.bt_trades_open]
+            previous_open = (
+                self.candle_calendar.shift(current_time, -1)
+                if self.candle_calendar is not None and self.timeframe_detail_td
+                else current_time - self.timeframe_td
+            )
+            previous_candle_seconds = int((current_time - previous_open).total_seconds())
             self._capture_wallet(current_time, self.strategy.config["stake_currency"], 1)
 
             for current_time_det, is_first, has_detail, idx, pair in self._time_pair_generator_det(
@@ -1713,9 +1758,9 @@ class Backtesting:
                     trade_dir = pair_tradedir_cache.get(pair)
 
                     if self.strategy.ignore_expired_candle(
-                        current_time - self.timeframe_td,  # last closed candle is 1 timeframe away.
+                        previous_open,
                         current_time_det,
-                        self.timeframe_secs,
+                        previous_candle_seconds,
                         trade_dir is not None,
                     ):
                         # Ignore late entries eventually

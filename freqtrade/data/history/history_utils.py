@@ -15,6 +15,7 @@ from freqtrade.constants import (
     ListPairsWithTimeframes,
     PairWithTimeframe,
 )
+from freqtrade.data.candle_calendar import get_candle_calendar
 from freqtrade.data.converter import (
     add_candle_aliases,
     clean_ohlcv_dataframe,
@@ -54,6 +55,7 @@ def load_pair_history(
     data_format: str | None = None,
     data_handler: IDataHandler | None = None,
     candle_type: CandleType = CandleType.SPOT,
+    exchange_name: str | None = None,
 ) -> DataFrame:
     """
     Load cached ohlcv history for the given pair.
@@ -68,6 +70,7 @@ def load_pair_history(
     :param startup_candles: Additional candles to load at the start of the period
     :param data_handler: Initialized data-handler to use.
                          Will be initialized from data_format if not set
+    :param exchange_name: Exchange ID used to select a native candle calendar.
     :param candle_type: Candle type to use (spot, futures, funding_rate, ...)
     :return: DataFrame with ohlcv data, or empty DataFrame
     """
@@ -81,6 +84,7 @@ def load_pair_history(
         drop_incomplete=drop_incomplete,
         startup_candles=startup_candles,
         candle_type=candle_type,
+        candle_calendar=get_candle_calendar(exchange_name, timeframe, candle_type),
     )
 
 
@@ -96,6 +100,7 @@ def load_data(
     data_format: str = "feather",
     candle_type: CandleType = CandleType.SPOT,
     user_futures_funding_rate: int | None = None,
+    exchange_name: str | None = None,
 ) -> dict[str, DataFrame]:
     """
     Load ohlcv history data for a list of pairs.
@@ -108,6 +113,7 @@ def load_data(
     :param startup_candles: Additional candles to load at the start of the period
     :param fail_without_data: Raise OperationalException if no data is found.
     :param data_format: Data format which should be used. Defaults to json
+    :param exchange_name: Exchange ID used to select a native candle calendar.
     :param candle_type: Candle type to use (spot, futures, funding_rate, ...)
     :return: dict(<pair>:<Dataframe>)
     """
@@ -127,6 +133,7 @@ def load_data(
             startup_candles=startup_candles,
             data_handler=data_handler,
             candle_type=candle_type,
+            exchange_name=exchange_name,
         )
         if not hist.empty:
             result[pair] = hist
